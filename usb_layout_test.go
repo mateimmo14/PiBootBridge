@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"testing"
@@ -151,4 +152,124 @@ func TestReadUSBLayoutRejectsForeignPiBootBridgeEntry(t *testing.T) {
 	if _, err := readUSBLayout(f, size, usbSector); err == nil {
 		t.Fatal("rewrote a PiBootBridge-named partition with an unexpected size")
 	}
+}
+
+// writeISOStyleGPT writes a GPT like xorriso's hybrid ISOs: 248 entries at
+// LBA 2, first usable LBA 64, and the backup at the end of the ISO image.
+func writeISOStyleGPT(t *testing.T, f *os.File, isoSectors uint64) []byte {
+	t.Helper()
+	const count = 248
+	mbr := make([]byte, usbSector)
+	copy(mbr[446:], []byte{0, 0, 2, 0, 0xee, 0xff, 0xff, 0xff})
+	le.PutUint32(mbr[454:], 1)
+	le.PutUint32(mbr[458:], uint32(isoSectors-1))
+	le.PutUint16(mbr[510:], 0xaa55)
+	entries := make([]byte, count*gptEntrySize)
+	for i, p := range []struct{ start, end uint64 }{{64, 2047}, {2048, 4095}} {
+		e := entries[i*gptEntrySize:]
+		copy(e, efiPartitionType[:])
+		e[16], e[17] = byte(i+1), 0xaa
+		le.PutUint64(e[32:], p.start)
+		le.PutUint64(e[40:], p.end)
+	}
+	tableSectors := uint64(len(entries) / usbSector)
+	header := func(self, other, table uint64) []byte {
+		h := make([]byte, usbSector)
+		copy(h, "EFI PART")
+		le.PutUint32(h[8:], 0x10000)
+		le.PutUint32(h[12:], 92)
+		le.PutUint64(h[24:], self)
+		le.PutUint64(h[32:], other)
+		le.PutUint64(h[40:], 64)
+		le.PutUint64(h[48:], isoSectors-2-tableSectors)
+		h[56] = 0x42
+		le.PutUint64(h[72:], table)
+		le.PutUint32(h[80:], count)
+		le.PutUint32(h[84:], gptEntrySize)
+		le.PutUint32(h[88:], crc32.ChecksumIEEE(entries))
+		updateHeaderChecksum(h)
+		return h
+	}
+	backup := isoSectors - 1
+	for _, w := range []struct {
+		lba  uint64
+		data []byte
+	}{
+		{0, mbr}, {1, header(1, backup, 2)}, {2, entries},
+		{backup - tableSectors, entries}, {backup, header(backup, 1, backup-tableSectors)},
+	} {
+		if _, err := f.WriteAt(w.data, int64(w.lba)*usbSector); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return entries
+}
+
+func TestApplyUSBLayoutShrinksISOGPTForPi(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "iso-usb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	const isoSectors, deviceSize = 8192, 256 << 20
+	original := writeISOStyleGPT(t, f, isoSectors)
+	if _, err := f.WriteAt([]byte("installer data"), 2048*usbSector); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(deviceSize); err != nil {
+		t.Fatal(err)
+	}
+	before := read(f, 64*usbSector, (isoSectors-64)*usbSector)
+	layout, err := readUSBLayout(f, deviceSize, usbSector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyUSBLayout(f, layout, zeroReader{}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, read(f, 64*usbSector, len(before))) {
+		t.Fatal("installer data changed")
+	}
+	for _, lba := range []int64{1, deviceSize/usbSector - 1} {
+		h := read(f, lba*usbSector, usbSector)
+		if !validGPTHeader(h) || le.Uint32(h[80:]) != piGPTEntries {
+			t.Fatalf("GPT header at LBA %d must be valid with %d entries", lba, piGPTEntries)
+		}
+		entries := read(f, int64(le.Uint64(h[72:]))*usbSector, piGPTEntries*gptEntrySize)
+		if crc32.ChecksumIEEE(entries) != le.Uint32(h[88:]) {
+			t.Fatalf("GPT entries at LBA %d fail their checksum", lba)
+		}
+		if !bytes.Equal(entries[gptEntrySize:3*gptEntrySize], original[:2*gptEntrySize]) {
+			t.Fatal("installer entries must survive unchanged after the boot entry")
+		}
+	}
+	// The rewritten table must also be readable by a standard GPT parser.
+	d, err := diskfs.Open(f.Name(), diskfs.WithOpenMode(diskfs.ReadOnly))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	table, err := d.GetPartitionTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(table.GetPartitions()); n != 3 {
+		t.Fatalf("standard parser found %d partitions, want 3", n)
+	}
+
+	// A rewrite of a USB prepared before the shrink also fixes its table.
+	again, err := readUSBLayout(f, deviceSize, usbSector)
+	if err != nil || !again.existing {
+		t.Fatalf("existing layout not recognised: %v", err)
+	}
+	if next, err := again.updated(); err != nil || !bytes.Equal(next.header, again.header) {
+		t.Fatalf("an already shrunk table must be left as it is: %v", err)
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) ReadAt(p []byte, _ int64) (int, error) {
+	clear(p)
+	return len(p), nil
 }

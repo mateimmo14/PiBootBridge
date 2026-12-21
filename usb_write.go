@@ -113,9 +113,10 @@ func applyUSBLayout(f *os.File, layout usbLayout, boot io.ReaderAt) error {
 		}
 	}
 
-	if layout.existing {
-		// The partition table already points at this volume. Rewriting it
-		// would only risk the installer's entries for no change.
+	if bytes.Equal(next.mbr, layout.mbr) && bytes.Equal(next.header, layout.header) &&
+		bytes.Equal(next.entries, layout.entries) {
+		// A rewrite of an existing volume whose table is already in the form
+		// the Pi reads leaves the partition table untouched.
 		return nil
 	}
 

@@ -163,30 +163,47 @@ func bootGPTName() []byte {
 	return name[:]
 }
 
+// piGPTEntries is the GPT entry count the Raspberry Pi bootloader accepts.
+// Its logs only ever show "num-partitions 128 entry-size 128", and a hybrid
+// ISO's 248-entry table is skipped without a GPT line, so the Pi then finds no
+// boot partition. 128 entries is also the count most partitioning tools write.
+const piGPTEntries = 128
+
 func (l usbLayout) updated() (usbLayout, error) {
 	l.mbr, l.header, l.entries = bytes.Clone(l.mbr), bytes.Clone(l.header), bytes.Clone(l.entries)
-	if l.existing {
-		return l, nil
-	}
 	count := int(le.Uint32(l.header[80:]))
-	free := 0
-	for !allZero(l.entries[free : free+16]) {
-		free += gptEntrySize
+	if !l.existing {
+		free := 0
+		for !allZero(l.entries[free : free+16]) {
+			free += gptEntrySize
+		}
+		// The first GPT entry is the boot volume. Existing partitions keep
+		// their extents, IDs, attributes, and relative ordering.
+		copy(l.entries[gptEntrySize:free+gptEntrySize], l.entries[:free])
+		boot := l.entries[:gptEntrySize]
+		clear(boot)
+		copy(boot, efiPartitionType[:])
+		if _, err := rand.Read(boot[16:32]); err != nil {
+			return usbLayout{}, err
+		}
+		boot[23] = (boot[23] & 15) | 64
+		boot[24] = (boot[24] & 63) | 128
+		le.PutUint64(boot[32:], l.bootStart)
+		le.PutUint64(boot[40:], l.bootStart+l.bootSectors-1)
+		copy(boot[56:], bootGPTName())
 	}
-	// The first GPT entry is the boot volume. Existing partitions keep their
-	// extents, IDs, attributes, and relative ordering.
-	copy(l.entries[gptEntrySize:free+gptEntrySize], l.entries[:free])
-	boot := l.entries[:gptEntrySize]
-	clear(boot)
-	copy(boot, efiPartitionType[:])
-	if _, err := rand.Read(boot[16:32]); err != nil {
-		return usbLayout{}, err
+	if count > piGPTEntries {
+		for i := piGPTEntries * gptEntrySize; i < count*gptEntrySize; i += gptEntrySize {
+			if !allZero(l.entries[i : i+16]) {
+				return usbLayout{}, fmt.Errorf("the Raspberry Pi bootloader reads at most %d GPT entries, and this USB uses entry %d", piGPTEntries, i/gptEntrySize+1)
+			}
+		}
+		// Only empty entries are dropped. The array stays at the same LBA and
+		// still ends before the first usable sector.
+		count = piGPTEntries
+		l.entries = l.entries[:count*gptEntrySize]
+		le.PutUint32(l.header[80:], uint32(count))
 	}
-	boot[23] = (boot[23] & 15) | 64
-	boot[24] = (boot[24] & 63) | 128
-	le.PutUint64(boot[32:], l.bootStart)
-	le.PutUint64(boot[40:], l.bootStart+l.bootSectors-1)
-	copy(boot[56:], bootGPTName())
 
 	l.backup = l.total - 1
 	l.last = l.backup - uint64(len(l.entries)/usbSector) - 1
