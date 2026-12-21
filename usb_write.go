@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/diskfs/go-diskfs"
 )
@@ -44,7 +45,7 @@ func prepareUSB(target drive, selection model, original media, planned usbLayout
 		return err
 	}
 	if !slices.Contains(currentDrives, target) {
-		return fmt.Errorf("the selected USB changed since inspection")
+		return fmt.Errorf("the selected USB changed since inspection: selected %+v, now connected %+v", target, currentDrives)
 	}
 	f, release, err := lockUSB(target)
 	if err != nil {
@@ -55,16 +56,25 @@ func prepareUSB(target drive, selection model, original media, planned usbLayout
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(planned.mbr, current.mbr) || !bytes.Equal(planned.header, current.header) ||
-		!bytes.Equal(planned.entries, current.entries) {
-		return fmt.Errorf("the selected USB changed since inspection")
+	var changed []string
+	if !bytes.Equal(planned.mbr, current.mbr) {
+		changed = append(changed, "protective MBR")
+	}
+	if !bytes.Equal(planned.header, current.header) {
+		changed = append(changed, "primary GPT header")
+	}
+	if !bytes.Equal(planned.entries, current.entries) {
+		changed = append(changed, "GPT partition entries")
+	}
+	if len(changed) != 0 {
+		return fmt.Errorf("the selected USB's partition table changed since inspection (%s differ)", strings.Join(changed, ", "))
 	}
 	scanned, err := inspect(f, target.Size, target.Sector, selection)
 	if err != nil {
 		return err
 	}
 	if scanned != original {
-		return fmt.Errorf("the selected installer changed since inspection")
+		return fmt.Errorf("the selected installer changed since inspection: first saw %+v, now %+v", original, scanned)
 	}
 	return applyUSBLayout(f, current, boot)
 }
