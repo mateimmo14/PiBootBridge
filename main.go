@@ -15,19 +15,22 @@ import (
 type firmware struct {
 	url, sha256 string
 	partition   mbr.Type
+	// config holds lines appended to the archive's config.txt, such as a
+	// constant fan speed. The pinned profiles leave it empty.
+	config string
 }
 
 const github = "https://github.com/"
 
 var (
 	pi3 = &firmware{github + "pftf/RPi3/releases/download/v1.53.1/RPi3_UEFI_Firmware_v1.53.1.zip",
-		"1d2b94c48461216808e6b6081ea7567653e9818a659f61e97e69a9b526cc0b60", mbr.Fat32LBA}
+		"1d2b94c48461216808e6b6081ea7567653e9818a659f61e97e69a9b526cc0b60", mbr.Fat32LBA, ""}
 	pi4 = &firmware{github + "pftf/RPi4/releases/download/v1.53/RPi4_UEFI_Firmware_v1.53.zip",
-		"ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88", mbr.EFISystem}
+		"ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88", mbr.EFISystem, ""}
 	pi5C1 = &firmware{github + "worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip",
-		"2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724", mbr.EFISystem}
+		"2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724", mbr.EFISystem, ""}
 	pi5D0 = &firmware{github + "NumberOneGit/rpi5-uefi/releases/download/v0.1/RPI5_D0.zip",
-		"c4fbbec9cd0d1115c9adab884923061b960de42b4ca6d65ba5f08cb6b46c6fad", mbr.EFISystem}
+		"c4fbbec9cd0d1115c9adab884923061b960de42b4ca6d65ba5f08cb6b46c6fad", mbr.EFISystem, ""}
 )
 
 type model struct {
@@ -72,6 +75,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 	id := flags.String("model", "", "Raspberry Pi model ID")
 	device := flags.String("usb", "", "disk ID from --list (same as --disk)")
 	flags.StringVar(device, "disk", "", "disk ID from --list: a USB drive, SD card or other disk")
+	fan := flags.String("fan", "", "Pi 5 D0 fan: auto, or a constant speed from 0 to 100 percent (asked when omitted)")
 	firmwareOnly := flags.Bool("firmware-only", false, "add the Pi firmware to an installed system's EFI partition instead of adding a partition")
 	image := flags.String("image", "", "inspect a regular disk image file instead of a USB")
 	output := flags.String("output", "", "with --image, create a separate companion image for emulation")
@@ -83,6 +87,13 @@ func run(args []string, input io.Reader, out io.Writer) error {
 			return nil
 		}
 		return err
+	}
+	fanGiven := false
+	flags.Visit(func(f *flag.Flag) { fanGiven = fanGiven || f.Name == "fan" })
+	if fanGiven {
+		if _, err := parseFanSpeed(*fan); err != nil {
+			return err
+		}
 	}
 	if *showVersion {
 		fmt.Fprintln(out, version)
@@ -111,6 +122,9 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		selection, err = selectModel(*id, in, out)
 		if err != nil {
 			return err
+		}
+		if fanGiven && !fanSupported(selection) {
+			return fmt.Errorf("--fan is available for the Pi 5 D0 profile (5-d0); the C1 profile's 2024 device tree has no fan settings, and the other models have no fan header")
 		}
 	}
 
@@ -213,7 +227,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		return nil
 	}
 	if *firmwareOnly {
-		return addFirmware(f, target, selection, *check, in, out)
+		return addFirmware(f, target, selection, *check, fanSetting{*fan, fanGiven}, in, out)
 	}
 	if result.native {
 		if *check {
@@ -231,7 +245,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		if _, espErr := findInstalledESP(f, target.Size, target.Sector); espErr == nil {
 			fmt.Fprintf(out, "\nThis disk has no room for a PiBootBridge partition (%v),\n", err)
 			fmt.Fprintln(out, "but it holds an installed ARM64 system with its own EFI partition.")
-			return addFirmware(f, target, selection, *check, in, out)
+			return addFirmware(f, target, selection, *check, fanSetting{*fan, fanGiven}, in, out)
 		}
 		return err
 	}
@@ -244,6 +258,10 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		return nil
 	}
 	if err := f.Close(); err != nil {
+		return err
+	}
+	extra, err := fanChoice(selection, fanSetting{*fan, fanGiven}, in, out)
+	if err != nil {
 		return err
 	}
 	if layout.existing {
@@ -260,7 +278,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		return nil
 	}
 	fmt.Fprintln(out, "Downloading the verified firmware and preparing the selected USB…")
-	if err := prepareUSB(target, selection, result, layout); err != nil {
+	if err := prepareUSB(target, selection, result, layout, extra); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Prepared %s. Safely remove it and boot the Pi from this USB.\n", target.ID)
@@ -269,7 +287,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 
 // addFirmware adds the selected model's Pi firmware to an installed system's
 // EFI partition, after explicit confirmation.
-func addFirmware(f *os.File, target drive, selection model, check bool, in *bufio.Reader, out io.Writer) error {
+func addFirmware(f *os.File, target drive, selection model, check bool, fan fanSetting, in *bufio.Reader, out io.Writer) error {
 	if selection.firmware == nil || selection.firmware == pi3 {
 		return fmt.Errorf("adding Pi firmware to an installed system is available for Pi 4 and Pi 5 models")
 	}
@@ -289,11 +307,16 @@ func addFirmware(f *os.File, target drive, selection model, check bool, in *bufi
 		fmt.Fprintln(out, "PiBootBridge can add the Pi firmware to this partition.")
 		return nil
 	}
+	extra, err := fanChoice(selection, fan, in, out)
+	if err != nil {
+		return err
+	}
 	fmt.Fprintln(out, "Getting the verified firmware…")
 	files, err := loadFirmwareFiles(selection.firmware, allDiskPaths())
 	if err != nil {
 		return err
 	}
+	files = withConfig(files, extra)
 	add, err := planFirmwareFiles(f, &esp, files)
 	if err != nil {
 		return err
@@ -318,6 +341,49 @@ func addFirmware(f *os.File, target drive, selection model, check bool, in *bufi
 	}
 	fmt.Fprintf(out, "Added the Pi firmware to %s and verified it. Remove the installer USB and boot the Pi from this disk.\n", target.ID)
 	return nil
+}
+
+// fanSetting is the --fan value and whether it was given.
+type fanSetting struct {
+	value string
+	given bool
+}
+
+// fanChoice returns the config.txt lines for the selected fan speed. It asks
+// when --fan was not given, and returns nothing for models without the
+// device tree fan settings.
+func fanChoice(selection model, fan fanSetting, in *bufio.Reader, out io.Writer) (string, error) {
+	if !fanSupported(selection) {
+		return "", nil
+	}
+	value := fan.value
+	if !fan.given {
+		fmt.Fprintln(out, "\nThe Pi 5 fan normally speeds up and slows down with the temperature.")
+		fmt.Fprintln(out, "A constant speed takes effect once the OS runs in UEFI's Device Tree mode with the Raspberry Pi kernel's fan driver.")
+		for {
+			fmt.Fprint(out, "Constant fan speed from 0 to 100 percent, or Enter for automatic: ")
+			line, err := in.ReadString('\n')
+			if _, parseErr := parseFanSpeed(line); parseErr != nil && err == nil {
+				fmt.Fprintln(out, parseErr)
+				continue
+			}
+			value = line
+			break
+		}
+	}
+	percent, err := parseFanSpeed(value)
+	if err != nil {
+		return "", err
+	}
+	if percent == fanAuto {
+		fmt.Fprintln(out, "Fan: automatic.")
+		return "", nil
+	}
+	fmt.Fprintf(out, "Fan: constant %d%%.\n", percent)
+	if percent == 0 {
+		fmt.Fprintln(out, "The fan stays off. Under load the Pi slows itself down to stay cool.")
+	}
+	return fanConfig(percent), nil
 }
 
 func selectModel(id string, in *bufio.Reader, out io.Writer) (model, error) {

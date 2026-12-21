@@ -69,10 +69,24 @@ func filesFromVolume(v *fatVolume, manifest map[string]string) ([]firmwareFile, 
 		if data == nil && entry.size != 0 {
 			return nil, false
 		}
-		if fmt.Sprintf("%x", sha256.Sum256(data)) != manifest[name] {
+		// A prepared config.txt may end with PiBootBridge's own fan
+		// settings. Only the upstream part has to match the manifest.
+		candidates := [][]byte{data}
+		if name == "config.txt" {
+			candidates = configCandidates(data)
+		}
+		var verified []byte
+		found := false
+		for _, c := range candidates {
+			if fmt.Sprintf("%x", sha256.Sum256(c)) == manifest[name] {
+				verified, found = c, true
+				break
+			}
+		}
+		if !found {
 			return nil, false
 		}
-		out = append(out, firmwareFile{name, data})
+		out = append(out, firmwareFile{name, verified})
 	}
 	return out, true
 }
