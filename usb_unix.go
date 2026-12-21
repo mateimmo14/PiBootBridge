@@ -13,8 +13,19 @@ import (
 
 type linuxBlockDevice struct {
 	Path, Type  string
+	Mountpoint  string
 	Mountpoints []string
 	Children    []linuxBlockDevice
+}
+
+func sameLinuxDisk(path, selected string) bool {
+	device, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	expected, err := os.Stat(selected)
+	return err == nil && device.Mode()&os.ModeDevice != 0 &&
+		device.Sys().(*unix.Stat_t).Rdev == expected.Sys().(*unix.Stat_t).Rdev
 }
 
 func lockUSB(d drive) (*os.File, func(), error) {
@@ -31,7 +42,7 @@ func lockUSB(d drive) (*os.File, func(), error) {
 		}
 	}
 	if runtime.GOOS == "linux" {
-		out, err := command("lsblk", "--json", "--paths", "--output", "PATH,TYPE,MOUNTPOINTS", d.Path)
+		out, err := command("lsblk", "--json", "--paths", "--output", "PATH,TYPE,MOUNTPOINT,MOUNTPOINTS", d.Path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("could not inspect the selected USB's mounted partitions: %w", err)
 		}
@@ -41,7 +52,7 @@ func lockUSB(d drive) (*os.File, func(), error) {
 		if err := json.Unmarshal(out, &report); err != nil {
 			return nil, nil, err
 		}
-		if len(report.Devices) != 1 || report.Devices[0].Path != d.Path || report.Devices[0].Type != "disk" {
+		if len(report.Devices) != 1 || !sameLinuxDisk(report.Devices[0].Path, d.Path) || report.Devices[0].Type != "disk" {
 			return nil, nil, fmt.Errorf("the selected USB changed while its partitions were being inspected")
 		}
 		var partitions []string
@@ -61,8 +72,8 @@ func lockUSB(d drive) (*os.File, func(), error) {
 	fd, err := unix.Open(d.Path, unix.O_RDWR|unix.O_EXCL|unix.O_CLOEXEC, 0)
 	if err != nil && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
 		// Darwin's character disk devices reject O_EXCL even after diskutil
-		// successfully unmounted every volume. The explicit unmount above is
-		// explicit unmount above is the device exclusivity step. Flock still
+		// successfully unmounted every volume. Explicit unmount is the
+		// device exclusivity step. Flock still
 		// serializes PiBootBridge runs when O_EXCL is unsupported.
 		fd, err = unix.Open(d.Path, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	}
@@ -85,7 +96,7 @@ func lockUSB(d drive) (*os.File, func(), error) {
 
 func collectMountedPartitions(children []linuxBlockDevice, partitions *[]string) {
 	for _, child := range children {
-		if child.Type == "part" && len(child.Mountpoints) != 0 {
+		if child.Type == "part" && (len(child.Mountpoints) != 0 || child.Mountpoint != "") {
 			*partitions = append(*partitions, child.Path)
 		}
 		collectMountedPartitions(child.Children, partitions)
