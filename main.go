@@ -70,11 +70,13 @@ func run(args []string, input io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("pibootbridge", flag.ContinueOnError)
 	flags.SetOutput(out)
 	id := flags.String("model", "", "Raspberry Pi model ID")
-	device := flags.String("usb", "", "USB disk ID from --list")
+	device := flags.String("usb", "", "disk ID from --list (same as --disk)")
+	flags.StringVar(device, "disk", "", "disk ID from --list: a USB drive, SD card or other disk")
+	firmwareOnly := flags.Bool("firmware-only", false, "add the Pi firmware to an installed system's EFI partition instead of adding a partition")
 	image := flags.String("image", "", "inspect a regular disk image file instead of a USB")
 	output := flags.String("output", "", "with --image, create a separate companion image for emulation")
 	check := flags.Bool("check", false, "inspect media without writing to it")
-	list := flags.Bool("list", false, "list models and connected USB disks")
+	list := flags.Bool("list", false, "list models and connected disks")
 	showVersion := flags.Bool("version", false, "print the build version")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -86,7 +88,8 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, version)
 		return nil
 	}
-	if flags.NArg() != 0 || (*device != "" && *image != "") || (*output != "" && (*image == "" || *check)) {
+	if flags.NArg() != 0 || (*device != "" && *image != "") || (*output != "" && (*image == "" || *check)) ||
+		(*firmwareOnly && *image != "") {
 		return fmt.Errorf("invalid arguments; see --help")
 	}
 
@@ -130,22 +133,22 @@ func run(args []string, input io.Reader, out io.Writer) error {
 			return err
 		}
 		if *list || *device == "" {
-			fmt.Fprintln(out, "\nUSB disks")
+			fmt.Fprintln(out, "\nDisks (the disk this computer runs from is not listed)")
 			for i, d := range usb {
 				fmt.Fprintf(out, "  %2d. %s\n", i+1, d)
 			}
 			if len(usb) == 0 {
-				fmt.Fprintln(out, "  No external USB disks found.")
+				fmt.Fprintln(out, "  No disks found.")
 			}
 		}
 		if *list {
 			return nil
 		}
 		if len(usb) == 0 {
-			return fmt.Errorf("connect the flashed USB and run PiBootBridge again")
+			return fmt.Errorf("connect the flashed USB or the disk to prepare, and run PiBootBridge again")
 		}
 		if *device == "" {
-			i, err := choice(in, out, "USB disk number", len(usb))
+			i, err := choice(in, out, "Disk number", len(usb))
 			if err != nil {
 				return err
 			}
@@ -160,7 +163,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 			}
 		}
 		if path == "" {
-			return fmt.Errorf("USB disk %q was not found", *device)
+			return fmt.Errorf("disk %q was not found", *device)
 		}
 	}
 	f, err := os.Open(path)
@@ -209,6 +212,9 @@ func run(args []string, input io.Reader, out io.Writer) error {
 	if *image != "" {
 		return nil
 	}
+	if *firmwareOnly {
+		return addFirmware(f, target, selection, *check, in, out)
+	}
 	if result.native {
 		if *check {
 			return nil
@@ -220,6 +226,13 @@ func run(args []string, input io.Reader, out io.Writer) error {
 	}
 	layout, err := readUSBLayout(f, target.Size, target.Sector)
 	if err != nil {
+		// A disk with an installed system has no free space for a new
+		// partition, but its own EFI partition can hold the Pi firmware.
+		if _, espErr := findInstalledESP(f, target.Size, target.Sector); espErr == nil {
+			fmt.Fprintf(out, "\nThis disk has no room for a PiBootBridge partition (%v),\n", err)
+			fmt.Fprintln(out, "but it holds an installed ARM64 system with its own EFI partition.")
+			return addFirmware(f, target, selection, *check, in, out)
+		}
 		return err
 	}
 	if *check {
@@ -251,6 +264,59 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "Prepared %s. Safely remove it and boot the Pi from this USB.\n", target.ID)
+	return nil
+}
+
+// addFirmware adds the selected model's Pi firmware to an installed system's
+// EFI partition, after explicit confirmation.
+func addFirmware(f *os.File, target drive, selection model, check bool, in *bufio.Reader, out io.Writer) error {
+	if selection.firmware == nil || selection.firmware == pi3 {
+		return fmt.Errorf("adding Pi firmware to an installed system is available for Pi 4 and Pi 5 models")
+	}
+	esp, err := findInstalledESP(f, target.Size, target.Sector)
+	if err != nil {
+		return err
+	}
+	kind := "FAT16"
+	if esp.fat32 {
+		kind = "FAT32"
+	}
+	fmt.Fprintf(out, "Found the installed system's EFI partition: GPT entry %d, %d MiB, %s.\n", esp.index+1, esp.sectors*usbSector>>20, kind)
+	if esp.fat32 && esp.clusters < 65525 {
+		fmt.Fprintln(out, "This FAT32 volume is small. Pi bootloaders before 2026-11-16 misread it as FAT16, so update the Pi's EEPROM first.")
+	}
+	if check {
+		fmt.Fprintln(out, "PiBootBridge can add the Pi firmware to this partition.")
+		return nil
+	}
+	fmt.Fprintln(out, "Getting the verified firmware…")
+	files, err := loadFirmwareFiles(selection.firmware, allDiskPaths())
+	if err != nil {
+		return err
+	}
+	add, err := planFirmwareFiles(f, &esp, files)
+	if err != nil {
+		return err
+	}
+	if len(add) == 0 {
+		fmt.Fprintln(out, "The EFI partition already has this model's Pi firmware. Nothing to do.")
+		return nil
+	}
+	fmt.Fprintf(out, "\nAdd %d Pi firmware files to the EFI partition on %s?\n", len(add), target)
+	fmt.Fprintln(out, "No partition is changed and no existing file is replaced. The Pi then starts UEFI from this disk, and UEFI starts the installed system.")
+	fmt.Fprintf(out, "Type %s to confirm: ", target.ID)
+	answer, _ := in.ReadString('\n')
+	if strings.TrimSpace(answer) != target.ID {
+		fmt.Fprintln(out, "Disk unchanged.")
+		return nil
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := writeInstalledFirmware(target, esp, add, files); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Added the Pi firmware to %s and verified it. Remove the installer USB and boot the Pi from this disk.\n", target.ID)
 	return nil
 }
 

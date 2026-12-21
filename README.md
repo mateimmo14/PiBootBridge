@@ -11,6 +11,12 @@ Add a Raspberry Pi boot partition directly to a compatible ARM64 installer USB. 
 3. Confirm by typing the displayed USB ID. PiBootBridge creates a FAT32 boot partition in unallocated space on that USB, checks the written contents and puts the new partition first in the GPT. The existing partition data stays in place. Partition numbers may change.
 4. Safely remove the USB, plug it into the Pi and boot from USB. Enable USB in the Pi's EEPROM boot order if needed. If UEFI goes straight to the installer, its **Boot Manager** can start `EFI/BOOT/BOOTAA64.EFI` on the **PIBRIDGE** volume.
 
+Any storage device can be the installer or the target: USB drives, SD cards in a reader or the Pi's slot, and other external or internal disks. The disk the computer is running from is never listed.
+
+### Boot the installed system without the USB
+
+After the installer has written the system to another disk, such as the Pi's SD card, that disk still lacks the Pi firmware the Raspberry Pi bootloader looks for. Run PiBootBridge again, select the same Pi model and the installed disk, and confirm. It adds the model's firmware files (`config.txt`, `RPI_EFI.fd`, device trees and overlays) to the installed system's existing EFI partition. It never adds or moves a partition, never replaces an existing file, and reads every file back from the raw disk afterwards. The Pi then starts UEFI from that disk, and UEFI starts the installed system's `EFI/BOOT/BOOTAA64.EFI`. This mode starts by itself when the disk has no free space and holds an installed ARM64 system. `--firmware-only` selects it directly. It needs Linux, for example a Linux PC with a card reader, or the live system on the Pi itself. Without a network, PiBootBridge takes the firmware from a connected PiBootBridge USB and checks each file against the checksums of the pinned firmware download.
+
 PiBootBridge boots the installer after five seconds. Press **↑** or **↓** to stop the timer and select **Choose a target disk in the installer**, then press **Enter**. In the installer, choose a separate installation disk and review its partition layout. PiBootBridge stays on the source USB. The OS installer manages the destination's partitions and its own bootloader. If the installed OS still needs the Raspberry Pi UEFI firmware on the USB, keep it attached and select the installed system in the UEFI Boot Manager.
 
 In-place preparation requires a valid GPT USB with 512-byte logical sectors, roughly 96 MiB of unallocated space after the installer, and `EFI/BOOT/BOOTAA64.EFI` on a FAT partition. The tool rejects MBR-only, optical-only and overlapping layouts. Hybrid ISOs often carry a 248-entry GPT, which the Raspberry Pi bootloader skips, so PiBootBridge rewrites it as a standard 128-entry GPT without moving or changing any partition. The installer still needs an ARM64 kernel and drivers for the selected board. Use the OS maker's native boot instructions for Pi-specific images such as Raspberry Pi OS.
@@ -33,6 +39,7 @@ On a Pi 5 running Raspberry Pi OS, run `sudo vclog -m` and look for the loaded `
 ./PiBootBridge-darwin-arm64 --list
 sudo ./PiBootBridge-darwin-arm64 --model 4b --usb disk4 --check
 sudo ./PiBootBridge-darwin-arm64 --model 4b --usb disk4
+sudo ./PiBootBridge-linux-arm64 --model 5-d0 --disk /dev/mmcblk0 --firmware-only
 ./PiBootBridge-darwin-arm64 --model 4b --image installer.iso --check
 ```
 
