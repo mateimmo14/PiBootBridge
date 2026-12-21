@@ -20,7 +20,7 @@ In-place preparation requires a valid GPT USB with 512-byte logical sectors, rou
 | Pi 3B and 3B+ | Native boot checks. In-place GPT preparation is available for Pi 4 and Pi 5. |
 | Pi 4B, 400 and CM4 | [pftf/RPi4](https://github.com/pftf/RPi4). CM4 eMMC and carrier setups may need different companion media. |
 | Pi 5 Model B, BCM2712 C1 | Select `5` for the original [RPi5 UEFI v0.3](https://github.com/worproject/rpi5-uefi/releases/tag/v0.3). |
-| Pi 5 Model B, BCM2712 D0 | Select `5-d0` for the [RPI5-D0v1 firmware prerelease](https://github.com/NumberOneGit/rpi5-uefi/releases/tag/v0.1). Use a current Raspberry Pi EEPROM dated June 9, 2025 or later for HDMI output. A 4 GB D0 board booted a prepared CiorbaOS 1.0 USB on physical hardware. |
+| Pi 5 Model B, BCM2712 D0 | Select `5-d0` for the [RPI5-D0v1 firmware prerelease](https://github.com/NumberOneGit/rpi5-uefi/releases/tag/v0.1). Use a current Raspberry Pi EEPROM dated June 9, 2025 or later for HDMI output. On a physical 4 GB D0 board, a prepared CiorbaOS 1.0 USB went through the menu and started booting CiorbaOS. |
 | Other models listed in the app | Native boot checks and model guidance. |
 
 [Official Raspberry Pi USB boot instructions](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-mass-storage-boot) explain EEPROM boot order, OTP requirements and older models. An EFI header check identifies the installer architecture. It cannot verify the installer or installed OS on the selected hardware.
