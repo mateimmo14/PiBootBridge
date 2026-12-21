@@ -70,7 +70,7 @@ func writeCompanion(name string, firmware firmware, media media, files []*zip.Fi
 		return err
 	}
 
-	err = populate(d, firmware, media, files)
+	err = populate(d, firmware, media, files, false)
 	closeErr := d.Close()
 	if err != nil {
 		return err
@@ -103,7 +103,7 @@ func writeCompanion(name string, firmware firmware, media media, files []*zip.Fi
 	return closeErr
 }
 
-func populate(d *disk.Disk, firmware firmware, media media, files []*zip.File) error {
+func populate(d *disk.Disk, firmware firmware, media media, files []*zip.File, sameDisk bool) error {
 	if err := d.Partition(&mbr.Table{
 		LogicalSectorSize: 512, PhysicalSectorSize: 512,
 		Partitions: []*mbr.Partition{
@@ -116,10 +116,10 @@ func populate(d *disk.Disk, firmware firmware, media media, files []*zip.File) e
 	if err != nil {
 		return err
 	}
-	return populateBootFiles(fs, media, files)
+	return populateBootFiles(fs, media, files, sameDisk)
 }
 
-func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File) error {
+func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File, sameDisk bool) error {
 	for _, entry := range files {
 		name := path.Clean(entry.Name)
 		if name == "." || !filepath.IsLocal(name) || strings.Contains(name, "\\") {
@@ -144,10 +144,15 @@ func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File)
 			return err
 		}
 	}
-	var config [8]byte
+	var config [12]byte
 	le.PutUint32(config[:], uint32(media.loaderSize))
 	le.PutUint32(config[4:], media.crc)
-	if err := writeFile(fs, "PIBRIDGE.DAT", bytes.NewReader(config[:])); err != nil {
+	length := 8
+	if sameDisk {
+		le.PutUint32(config[8:], 1)
+		length = len(config)
+	}
+	if err := writeFile(fs, "PIBRIDGE.DAT", bytes.NewReader(config[:length])); err != nil {
 		return err
 	}
 	return writeFile(fs, "EFI/BOOT/BOOTAA64.EFI", bytes.NewReader(bootMenu))

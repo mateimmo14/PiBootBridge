@@ -81,7 +81,7 @@ static Guid device_path = {0x09576e91, 0x6d3f, 0x11d2, {0x8e,0x39,0x00,0xa0,0xc9
 static const Char loader[] = L"\\EFI\\BOOT\\BOOTAA64.EFI";
 static const Status failure = ((Status)1 << (sizeof(Status)*8-1)) | 1;
 
-typedef struct { uint32_t size, crc; } Config;
+typedef struct { uint32_t size, crc, same_disk; } Config;
 
 static Status read_file(Boot *b, Handle h, const Char *path, size_t *size, void *target) {
     FS *fs;
@@ -169,7 +169,40 @@ static Node *file_path(Boot *b, Handle device) {
     return (Node *)path;
 }
 
+static const uint8_t *disk_path(Boot *b, Handle device, size_t *length) {
+    Node *base;
+    if (b->handle_protocol(device, &device_path, (void **)&base)) return 0;
+    const uint8_t *bytes = (const uint8_t *)base;
+    for (size_t i = 0; i + 4 <= 4096;) {
+        unsigned n = bytes[i+2] | ((unsigned)bytes[i+3] << 8);
+        if (n < 4 || n > 4096-i || bytes[i] == 0x7f) return 0;
+        if (bytes[i] == 4 && bytes[i+1] == 1) {
+            if (!i || n != 42) return 0;
+            *length = i;
+            return bytes;
+        }
+        i += n;
+    }
+    return 0;
+}
+
+static int on_disk(Boot *b, Handle device, const uint8_t *disk, size_t length) {
+    size_t other_length;
+    const uint8_t *other = disk_path(b, device, &other_length);
+    if (!other || other_length != length) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (disk[i] != other[i]) return 0;
+    }
+    return 1;
+}
+
 static Handle locate_installer(Boot *b, Handle own_device, Config config) {
+    size_t disk_length = 0;
+    const uint8_t *disk = 0;
+    if (config.same_disk) {
+        disk = disk_path(b, own_device, &disk_length);
+        if (!disk) return 0;
+    }
     Handle *handles;
     size_t count;
     if (b->locate_handles(2, &filesystem, 0, &count, &handles)) return 0;
@@ -181,7 +214,7 @@ static Handle locate_installer(Boot *b, Handle own_device, Config config) {
     }
     Handle device = 0;
     for (size_t i = 0; i < count; ++i) {
-        if (handles[i] == own_device) continue;
+        if (handles[i] == own_device || (disk && !on_disk(b, handles[i], disk, disk_length))) continue;
         uint32_t checksum;
         size_t size = (size_t)config.size + 1;
         if (read_file(b, handles[i], loader, &size, data) || size != config.size ||
@@ -209,10 +242,11 @@ Status efi_main(Handle image, System *s) {
     Boot *b = s->boot;
     LoadedImage *loaded;
     if (b->handle_protocol(image, &loaded_image, (void **)&loaded)) return failure;
-    Config config;
+    Config config = {0, 0, 0};
     size_t size = sizeof(config);
     if (read_file(b, loaded->device, L"\\PIBRIDGE.DAT", &size, &config) ||
-        size != sizeof(config) || !config.size || config.size > 32*1024*1024) return failure;
+        (size != 8 && size != sizeof(config)) || config.same_disk > 1 ||
+        !config.size || config.size > 32*1024*1024) return failure;
 
     int selection = choose(s);
     if (selection < 0) return 0;
@@ -226,8 +260,10 @@ Status efi_main(Handle image, System *s) {
     Handle device = locate_installer(b, loaded->device, config);
     Node *path = device ? file_path(b, device) : 0;
     if (!path) {
-        s->output->print(s->output, L"\r\nInstaller USB missing or ambiguous. Connect one copy of the scanned USB.\r\n"
-                                 L"Press Enter to return to firmware.\r\n");
+        s->output->print(s->output, config.same_disk
+            ? L"\r\nCould not find the original installer partition on this USB.\r\n"
+            : L"\r\nInstaller USB missing or ambiguous. Connect one copy of the scanned USB.\r\n");
+        s->output->print(s->output, L"Press Enter to return to firmware.\r\n");
         wait_for_enter(s);
         return failure;
     }

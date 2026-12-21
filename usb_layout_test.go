@@ -49,7 +49,15 @@ func TestApplyUSBLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	bootPath := filepath.Join(dir, "staged-boot")
-	if err := writeCompanion(bootPath, *pi5D0, media{loaderSize: 1}, nil); err != nil {
+	stage, err := diskfs.Create(bootPath, imageSize, diskfs.SectorSize512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := populate(stage, *pi5D0, media{loaderSize: 1}, nil, true); err != nil {
+		stage.Close()
+		t.Fatal(err)
+	}
+	if err := stage.Close(); err != nil {
 		t.Fatal(err)
 	}
 	boot, err := os.Open(bootPath)
@@ -80,6 +88,10 @@ func TestApplyUSBLayout(t *testing.T) {
 	entry, ok := bootVolume.file("EFI", "BOOT", "BOOTAA64.EFI")
 	if !ok || !bytes.Equal(bootVolume.contents(entry), bootMenu) {
 		t.Fatal("the added volume must contain the boot menu")
+	}
+	entry, ok = bootVolume.file("PIBRIDGE.DAT")
+	if !ok || !bytes.Equal(bootVolume.contents(entry), []byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}) {
+		t.Fatal("the boot menu must be configured to look for the installer on the same USB")
 	}
 	if _, err := readUSBLayout(f, deviceSize, usbSector); err == nil {
 		t.Fatal("a prepared USB must refuse a second partition")

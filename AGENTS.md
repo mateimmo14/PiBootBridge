@@ -21,7 +21,7 @@ go vet ./...
 go build -o pibootbridge .
 ```
 
-`devices.go` discovers USB disks. `media.go` inspects FAT and ARM64 EFI headers. `usb_layout.go` validates and plans GPT changes, `usb_write.go` stages and applies the new partition, and `companion.go` populates the FAT boot volume. `firmware/menu.c` handles boot input and locates the original installer by bootloader size and CRC. `.github/workflows/release.yml` publishes the latest successful main build.
+`devices.go` discovers USB disks. `media.go` inspects FAT and ARM64 EFI headers. `usb_layout.go` validates and plans GPT changes, `usb_write.go` stages and applies the new partition, and `companion.go` populates the FAT boot volume. `firmware/menu.c` handles boot input and matches the installer by its USB device path, bootloader size and CRC. `.github/workflows/release.yml` publishes the latest successful main build.
 
 ## Handoff
 

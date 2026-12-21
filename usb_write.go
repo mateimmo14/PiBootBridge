@@ -26,7 +26,7 @@ func prepareUSB(target drive, selection model, original media, planned usbLayout
 	if err != nil {
 		return err
 	}
-	buildErr := populate(temp, *selection.firmware, original, archive.File)
+	buildErr := populate(temp, *selection.firmware, original, archive.File, true)
 	closeErr := temp.Close()
 	if buildErr != nil {
 		return buildErr
