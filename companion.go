@@ -24,6 +24,7 @@ import (
 var bootMenu []byte
 
 const imageSize = 96 << 20
+const bootPartitionOffset = 1 << 20
 
 func fetchFirmware(firmware firmware) (*zip.Reader, error) {
 	client := http.Client{Timeout: 90 * time.Second}
@@ -106,7 +107,7 @@ func populate(d *disk.Disk, firmware firmware, media media, files []*zip.File) e
 	if err := d.Partition(&mbr.Table{
 		LogicalSectorSize: 512, PhysicalSectorSize: 512,
 		Partitions: []*mbr.Partition{
-			{Index: 1, Type: firmware.partition, Start: 2048, Size: imageSize/512 - 2048},
+			{Index: 1, Type: firmware.partition, Start: bootPartitionOffset / 512, Size: (imageSize - bootPartitionOffset) / 512},
 		},
 	}); err != nil {
 		return err
@@ -115,6 +116,10 @@ func populate(d *disk.Disk, firmware firmware, media media, files []*zip.File) e
 	if err != nil {
 		return err
 	}
+	return populateBootFiles(fs, media, files)
+}
+
+func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File) error {
 	for _, entry := range files {
 		name := path.Clean(entry.Name)
 		if name == "." || !filepath.IsLocal(name) || strings.Contains(name, "\\") {

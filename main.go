@@ -35,7 +35,7 @@ type model struct {
 	firmware                     *firmware
 }
 
-const eeprom = "Check that the Pi's EEPROM boot order includes USB. For a companion microSD, enable SD boot and give it priority."
+const eeprom = "Check that USB is enabled in the Pi's EEPROM boot order."
 const pi5Validation = "PiBootBridge's UEFI installer flow still needs physical Pi 5 validation."
 const otp = "Standalone USB boot requires the Raspberry Pi USB-host OTP setting. Raspberry Pi documents the permanent change."
 const unsupported = "Use a model-specific OS image on the Pi's supported boot media. This model has no standalone USB mass-storage boot mode."
@@ -72,8 +72,8 @@ func run(args []string, input io.Reader, out io.Writer) error {
 	id := flags.String("model", "", "Raspberry Pi model ID")
 	device := flags.String("usb", "", "USB disk ID from --list")
 	image := flags.String("image", "", "inspect a regular disk image file instead of a USB")
-	output := flags.String("output", "", "create a boot companion .img at this new path")
-	check := flags.Bool("check", false, "inspect media without generating a companion")
+	output := flags.String("output", "", "with --image, create a separate companion image for emulation")
+	check := flags.Bool("check", false, "inspect media without writing to it")
 	list := flags.Bool("list", false, "list models and connected USB disks")
 	showVersion := flags.Bool("version", false, "print the build version")
 	if err := flags.Parse(args); err != nil {
@@ -86,7 +86,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, version)
 		return nil
 	}
-	if flags.NArg() != 0 || (*device != "" && *image != "") || (*check && *output != "") {
+	if flags.NArg() != 0 || (*device != "" && *image != "") || (*output != "" && (*image == "" || *check)) {
 		return fmt.Errorf("invalid arguments; see --help")
 	}
 
@@ -113,6 +113,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 
 	var path string
 	var geometry extent
+	var target drive
 	if *image != "" && !*list {
 		path = *image
 		info, err := os.Stat(path)
@@ -152,6 +153,7 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		}
 		for _, d := range usb {
 			if d.ID == *device {
+				target = d
 				path, geometry = d.Path, extent{d.Sector, d.Size}
 				fmt.Fprintln(out, d)
 				break
@@ -165,8 +167,8 @@ func run(args []string, input io.Reader, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("open %s (raw USB access may require administrator privileges): %w", path, err)
 	}
+	defer f.Close()
 	result, err := inspect(f, geometry.size, geometry.off, selection)
-	f.Close()
 	if err != nil {
 		return err
 	}
@@ -189,26 +191,57 @@ func run(args []string, input io.Reader, out io.Writer) error {
 			fmt.Fprintln(out, "PiBootBridge has no companion firmware profile for this model.")
 		}
 	}
-	if result.loader == "" || selection.firmware == nil || *check {
+	if result.loader == "" || selection.firmware == nil {
 		if *output != "" {
 			return fmt.Errorf("cannot build a UEFI companion for this media and model")
 		}
 		return nil
 	}
 
-	if *output == "" {
-		fmt.Fprint(out, "Create a firmware companion image? [y/N] ")
-		answer, _ := in.ReadString('\n')
-		if answer = strings.ToLower(strings.TrimSpace(answer)); answer != "y" && answer != "yes" {
+	if *output != "" {
+		fmt.Fprintln(out, "Downloading the verified firmware and building the companion image…")
+		if err := createCompanion(*output, *selection.firmware, result); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Created %s.\n", *output)
+		return nil
+	}
+	if *image != "" {
+		return nil
+	}
+	if result.native {
+		if *check {
 			return nil
 		}
-		*output = "PiBootBridge-" + selection.id + ".img"
+		return fmt.Errorf("this USB already has native boot files for this Raspberry Pi model")
 	}
-	fmt.Fprintln(out, "Downloading the verified firmware and building the companion image…")
-	if err := createCompanion(*output, *selection.firmware, result); err != nil {
+	if selection.firmware == pi3 {
+		return fmt.Errorf("in-place GPT preparation is available for Pi 4 and Pi 5 models")
+	}
+	layout, err := readUSBLayout(f, target.Size, target.Sector)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Created %s.\nFlash it to a spare microSD or bootable drive, then boot the Pi with that media and the original installer USB connected. In UEFI, select the PIBRIDGE volume if the boot menu does not appear.\n", *output)
+	if *check {
+		fmt.Fprintln(out, "The USB layout has room for a PiBootBridge partition.")
+		return nil
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "\nAdd a PiBootBridge partition to %s in its unused space?\n", target)
+	fmt.Fprintln(out, "This rewrites the partition table and keeps the existing installer data.")
+	fmt.Fprintf(out, "Type %s to confirm: ", target.ID)
+	answer, _ := in.ReadString('\n')
+	if strings.TrimSpace(answer) != target.ID {
+		fmt.Fprintln(out, "USB unchanged.")
+		return nil
+	}
+	fmt.Fprintln(out, "Downloading the verified firmware and preparing the selected USB…")
+	if err := prepareUSB(target, selection, result, layout); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Prepared %s. Safely remove it and boot the Pi from this USB.\n", target.ID)
 	return nil
 }
 

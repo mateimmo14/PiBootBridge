@@ -2,7 +2,10 @@ module github.com/mateimmo14/PiBootBridge
 
 go 1.26.4
 
-require github.com/diskfs/go-diskfs v1.9.6
+require (
+	github.com/diskfs/go-diskfs v1.9.6
+	golang.org/x/sys v0.43.0
+)
 
 require (
 	github.com/anchore/go-lzo v0.1.0 // indirect
@@ -14,5 +17,4 @@ require (
 	github.com/pkg/xattr v0.4.12 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
-	golang.org/x/sys v0.43.0 // indirect
 )

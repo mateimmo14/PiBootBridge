@@ -218,7 +218,7 @@ Status efi_main(Handle image, System *s) {
     if (selection < 0) return 0;
     if (selection == 1) {
         s->output->print(s->output, L"\r\nSelect Install, then Storage or Partitioning inside the installer.\r\n"
-                                 L"Choose the destination disk there. Keep the firmware media intact.\r\n"
+                                 L"Choose a different destination disk. Keep the installer and firmware media intact.\r\n"
                                  L"Review the layout before you let the installer write to the disk.\r\n"
                                  L"\r\nPress Enter to launch the installer.\r\n");
         wait_for_enter(s);
