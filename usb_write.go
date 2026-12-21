@@ -113,6 +113,12 @@ func applyUSBLayout(f *os.File, layout usbLayout, boot io.ReaderAt) error {
 		}
 	}
 
+	if layout.existing {
+		// The partition table already points at this volume. Rewriting it
+		// would only risk the installer's entries for no change.
+		return nil
+	}
+
 	backupTable := next.backup - uint64(len(next.entries)/usbSector)
 	backupHeader := bytes.Clone(next.header)
 	le.PutUint64(backupHeader[24:], next.backup)

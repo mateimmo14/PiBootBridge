@@ -93,7 +93,62 @@ func TestApplyUSBLayout(t *testing.T) {
 	if !ok || !bytes.Equal(bootVolume.contents(entry), []byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}) {
 		t.Fatal("the boot menu must be configured to look for the installer on the same USB")
 	}
-	if _, err := readUSBLayout(f, deviceSize, usbSector); err == nil {
-		t.Fatal("a prepared USB must refuse a second partition")
+	media, err := inspect(f, deviceSize, usbSector, models[0])
+	if err != nil || media.native || media.loader != "" {
+		t.Fatalf("the PiBootBridge volume must not count as the installer: %+v %v", media, err)
+	}
+
+	// A second run rewrites the existing boot volume and leaves the table alone.
+	metadata := read(f, 0, int(layout.table)*usbSector+len(layout.entries))
+	again, err := readUSBLayout(f, deviceSize, usbSector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.existing || again.bootStart != layout.bootStart {
+		t.Fatalf("a prepared USB must reuse its PiBootBridge partition: %+v", again)
+	}
+	if _, err := f.WriteAt(make([]byte, 4096), int64(again.bootStart)*usbSector); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyUSBLayout(f, again, boot); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(metadata, read(f, 0, len(metadata))) || !bytes.Equal(backup, read(f, deviceSize-usbSector, usbSector)) {
+		t.Fatal("rewriting the boot volume must leave the partition table unchanged")
+	}
+	if !bytes.Equal(before, read(f, 34*usbSector, len(before))) {
+		t.Fatal("rewriting the boot volume changed installer data")
+	}
+	if openFAT(f, extent{int64(again.bootStart) * usbSector, int64(again.bootSectors) * usbSector}) == nil {
+		t.Fatal("the rewritten partition must contain FAT")
+	}
+}
+
+func TestReadUSBLayoutRejectsForeignPiBootBridgeEntry(t *testing.T) {
+	dir := t.TempDir()
+	diskPath := filepath.Join(dir, "usb")
+	const size = 256 << 20
+	disk, err := diskfs.Create(diskPath, size, diskfs.SectorSize512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := &gpt.Table{
+		ProtectiveMBR: true, LogicalSectorSize: usbSector, PhysicalSectorSize: usbSector,
+		Partitions: []*gpt.Partition{
+			{Index: 1, Start: 2048, End: 4095, Type: gpt.EFISystemPartition, Name: bootPartitionName},
+			{Index: 2, Start: 4096, End: 8191, Type: gpt.EFISystemPartition, Name: "Installer"},
+		},
+	}
+	if err := disk.Partition(table); err != nil {
+		t.Fatal(err)
+	}
+	disk.Close()
+	f, err := os.Open(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := readUSBLayout(f, size, usbSector); err == nil {
+		t.Fatal("rewrote a PiBootBridge-named partition with an unexpected size")
 	}
 }

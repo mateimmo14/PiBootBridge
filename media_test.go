@@ -23,8 +23,8 @@ func TestCompanionFATAndLoader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.loader != "BOOTAA64.EFI" || result.crc != crc32.ChecksumIEEE(bootMenu) {
-		t.Fatalf("unexpected installer detection: %+v", result)
+	if result.loader != "" || result.native {
+		t.Fatalf("PiBootBridge's own volume must not be detected as an installer: %+v", result)
 	}
 
 	parts := partitions(f, imageSize, 512)
@@ -35,6 +35,9 @@ func TestCompanionFATAndLoader(t *testing.T) {
 	entry, ok := volume.file("PIBRIDGE.DAT")
 	if !ok {
 		t.Fatal("UEFI configuration file missing")
+	}
+	if menu, ok := volume.file("EFI", "BOOT", "BOOTAA64.EFI"); !ok || crc32.ChecksumIEEE(volume.contents(menu)) != crc32.ChecksumIEEE(bootMenu) {
+		t.Fatal("the companion must contain the boot menu")
 	}
 	config := volume.contents(entry)
 	if !bytes.Equal(config, []byte{0x40, 0xe2, 0x01, 0, 0xad, 0xfb, 0xca, 0xde}) {

@@ -317,6 +317,11 @@ func inspect(r io.ReaderAt, size, sector int64, m model) (media, error) {
 		if v == nil {
 			continue
 		}
+		if _, ours := v.file("PIBRIDGE.DAT"); ours {
+			// An earlier PiBootBridge run's boot volume holds Pi firmware and
+			// the menu's own BOOTAA64.EFI. Only the installer counts here.
+			continue
+		}
 		_, config := v.file("CONFIG.TXT")
 		_, firmware := v.file(m.nativeFile)
 		result.native = result.native || (config && firmware)

@@ -223,14 +223,23 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		return err
 	}
 	if *check {
-		fmt.Fprintln(out, "The USB layout has room for a PiBootBridge partition.")
+		if layout.existing {
+			fmt.Fprintln(out, "The USB already has a PiBootBridge partition, which can be rewritten.")
+		} else {
+			fmt.Fprintln(out, "The USB layout has room for a PiBootBridge partition.")
+		}
 		return nil
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\nAdd a PiBootBridge partition to %s in its unused space?\n", target)
-	fmt.Fprintln(out, "This rewrites the partition table and keeps the existing installer data.")
+	if layout.existing {
+		fmt.Fprintf(out, "\nRewrite the existing PiBootBridge partition on %s?\n", target)
+		fmt.Fprintln(out, "This replaces the PiBootBridge firmware and menu. The partition table and installer data stay unchanged.")
+	} else {
+		fmt.Fprintf(out, "\nAdd a PiBootBridge partition to %s in its unused space?\n", target)
+		fmt.Fprintln(out, "This rewrites the partition table and keeps the existing installer data.")
+	}
 	fmt.Fprintf(out, "Type %s to confirm: ", target.ID)
 	answer, _ := in.ReadString('\n')
 	if strings.TrimSpace(answer) != target.ID {

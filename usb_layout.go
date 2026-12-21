@@ -19,6 +19,10 @@ type usbLayout struct {
 	mbr, header, entries           []byte
 	total, table, first, last      uint64
 	backup, bootStart, bootSectors uint64
+	// existing marks a USB that already has a PiBootBridge partition from an
+	// earlier run. Its boot volume is rewritten in place and the partition
+	// table is left exactly as it is.
+	existing bool
 }
 
 func readUSBLayout(r io.ReaderAt, size, sector int64) (usbLayout, error) {
@@ -70,19 +74,36 @@ func readUSBLayout(r io.ReaderAt, size, sector int64) (usbLayout, error) {
 
 	type bounds struct{ start, end uint64 }
 	var used []bounds
+	alignment := uint64(bootPartitionOffset / usbSector)
+	bootSectors := uint64((imageSize - bootPartitionOffset) / usbSector)
+	existing := -1
 	for i := 0; i < entryBytes; i += gptEntrySize {
 		e := entries[i : i+gptEntrySize]
 		if allZero(e[:16]) {
 			continue
 		}
-		if bytes.Equal(e[56:128], bootGPTName()) {
-			return usbLayout{}, fmt.Errorf("this USB already has a PiBootBridge partition")
-		}
 		start, end := le.Uint64(e[32:]), le.Uint64(e[40:])
 		if start < first || end > last || start > end {
 			return usbLayout{}, fmt.Errorf("invalid GPT partition sector range")
 		}
+		if bytes.Equal(e[56:128], bootGPTName()) {
+			// Only rewrite a partition that matches what PiBootBridge creates:
+			// the first entry, an EFI system partition of the boot volume's
+			// size, aligned like a new one, on a GPT already moved to the end.
+			if i != 0 || existing >= 0 || !bytes.Equal(e[:16], efiPartitionType[:]) ||
+				end-start+1 != bootSectors || start%alignment != 0 || backup != total-1 {
+				return usbLayout{}, fmt.Errorf("this USB has a PiBootBridge partition that does not match the expected layout; reflash the installer and retry")
+			}
+			existing = i
+		}
 		used = append(used, bounds{start, end})
+	}
+	if existing == 0 {
+		if len(used) < 2 {
+			return usbLayout{}, fmt.Errorf("the GPT needs an existing installer partition")
+		}
+		start := le.Uint64(entries[32:])
+		return usbLayout{mbr, header, entries, total, table, first, last, backup, start, bootSectors, true}, nil
 	}
 	if len(used) == 0 || len(used) == int(count) {
 		return usbLayout{}, fmt.Errorf("the GPT needs an existing installer partition and one free entry")
@@ -107,14 +128,12 @@ func readUSBLayout(r io.ReaderAt, size, sector int64) (usbLayout, error) {
 	if backup < total-1 {
 		next = backup + 1
 	}
-	alignment := uint64(bootPartitionOffset / usbSector)
 	bootStart := (next + alignment - 1) / alignment * alignment
-	bootSectors := uint64((imageSize - bootPartitionOffset) / usbSector)
 	usableEnd := total - 1 - tableSectors // exclusive
 	if bootStart >= usableEnd || bootSectors > usableEnd-bootStart {
 		return usbLayout{}, fmt.Errorf("the USB needs at least 96 MiB of unallocated space after the installer")
 	}
-	return usbLayout{mbr, header, entries, total, table, first, last, backup, bootStart, bootSectors}, nil
+	return usbLayout{mbr, header, entries, total, table, first, last, backup, bootStart, bootSectors, false}, nil
 }
 
 func allZero(b []byte) bool {
@@ -146,6 +165,9 @@ func bootGPTName() []byte {
 
 func (l usbLayout) updated() (usbLayout, error) {
 	l.mbr, l.header, l.entries = bytes.Clone(l.mbr), bytes.Clone(l.header), bytes.Clone(l.entries)
+	if l.existing {
+		return l, nil
+	}
 	count := int(le.Uint32(l.header[80:]))
 	free := 0
 	for !allZero(l.entries[free : free+16]) {
