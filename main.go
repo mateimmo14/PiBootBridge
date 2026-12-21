@@ -36,14 +36,13 @@ type model struct {
 }
 
 const eeprom = "Check that the Pi's EEPROM boot order includes USB. For a companion microSD, enable SD boot and give it priority."
-const pi5Revision = "Match the BCM2712 stepping on your board. In Raspberry Pi OS, run sudo vclog -m and look for the loaded bcm2712d0 overlay."
 const pi5Validation = "PiBootBridge's UEFI installer flow still needs physical Pi 5 validation."
 const otp = "Standalone USB boot requires the Raspberry Pi USB-host OTP setting. Raspberry Pi documents the permanent change."
 const unsupported = "Use a model-specific OS image on the Pi's supported boot media. This model has no standalone USB mass-storage boot mode."
 
 var models = []model{
-	{"5", "Raspberry Pi 5 Model B (C1)", "BCM2712-RPI-5-B.DTB", eeprom + " " + pi5Revision + " " + pi5Validation, pi5C1},
-	{"5-d0", "Raspberry Pi 5 Model B (D0)", "BCM2712-RPI-5-B.DTB", eeprom + " " + pi5Revision + " Use a current EEPROM dated June 9, 2025 or later for HDMI output. " + pi5Validation, pi5D0},
+	{"5", "Raspberry Pi 5 Model B (C1)", "BCM2712-RPI-5-B.DTB", eeprom + " " + pi5Validation, pi5C1},
+	{"5-d0", "Raspberry Pi 5 Model B (D0)", "BCM2712-RPI-5-B.DTB", eeprom + " Use a current EEPROM dated June 9, 2025 or later for HDMI output. " + pi5Validation, pi5D0},
 	{"4b", "Raspberry Pi 4 Model B", "START4.ELF", eeprom, pi4},
 	{"400", "Raspberry Pi 400", "START4.ELF", eeprom, pi4},
 	{"cm4", "Compute Module 4", "START4.ELF", eeprom + " Use a carrier with accessible boot media. On eMMC models, the eMMC replaces the microSD slot.", pi4},
@@ -98,6 +97,11 @@ func run(args []string, input io.Reader, out io.Writer) error {
 		for i, m := range models {
 			fmt.Fprintf(out, "  %2d. %s (%s)\n", i+1, m.name, m.id)
 		}
+		fmt.Fprintln(out, "\nPi 5 Model B comes with two chip versions. C1 is the original and D0 is newer.")
+		fmt.Fprintln(out, "  2 GB or 16 GB of RAM means D0. A 4 GB or 8 GB board can be either.")
+		fmt.Fprintln(out, "  To check on the Pi in Raspberry Pi OS, run sudo vclog -m | grep bcm2712d0")
+		fmt.Fprintln(out, "  If the output says the bcm2712d0 overlay loaded, choose D0.")
+		fmt.Fprintln(out, "  If the boot log is available and shows no such overlay, choose C1.")
 	}
 	if !*list {
 		var err error
