@@ -13,19 +13,19 @@ Add a Raspberry Pi boot partition directly to a compatible ARM64 installer USB. 
 
 PiBootBridge boots the installer after five seconds. Press **↑** or **↓** to stop the timer and select **Choose a target disk in the installer**, then press **Enter**. In the installer, choose a separate installation disk and review its partition layout. PiBootBridge stays on the source USB. The OS installer manages the destination's partitions and its own bootloader. If the installed OS still needs the Raspberry Pi UEFI firmware on the USB, keep it attached and select the installed system in the UEFI Boot Manager.
 
-In-place preparation requires a valid GPT USB with 512-byte logical sectors, roughly 96 MiB of unallocated space after the installer, and `EFI/BOOT/BOOTAA64.EFI` on a FAT partition. The tool rejects MBR-only, optical-only and overlapping layouts. The installer still needs an ARM64 kernel and drivers for the selected board. Use the OS maker's native boot instructions for Pi-specific images such as Raspberry Pi OS.
+In-place preparation requires a valid GPT USB with 512-byte logical sectors, roughly 96 MiB of unallocated space after the installer, and `EFI/BOOT/BOOTAA64.EFI` on a FAT partition. The tool rejects MBR-only, optical-only and overlapping layouts. Hybrid ISOs often carry a 248-entry GPT, which the Raspberry Pi bootloader skips, so PiBootBridge rewrites it as a standard 128-entry GPT without moving or changing any partition. The installer still needs an ARM64 kernel and drivers for the selected board. Use the OS maker's native boot instructions for Pi-specific images such as Raspberry Pi OS.
 
 | Pi model | In-place USB firmware |
 | --- | --- |
 | Pi 3B and 3B+ | Native boot checks. In-place GPT preparation is available for Pi 4 and Pi 5. |
 | Pi 4B, 400 and CM4 | [pftf/RPi4](https://github.com/pftf/RPi4). CM4 eMMC and carrier setups may need different companion media. |
 | Pi 5 Model B, BCM2712 C1 | Select `5` for the original [RPi5 UEFI v0.3](https://github.com/worproject/rpi5-uefi/releases/tag/v0.3). |
-| Pi 5 Model B, BCM2712 D0 | Select `5-d0` for the [RPI5-D0v1 firmware prerelease](https://github.com/NumberOneGit/rpi5-uefi/releases/tag/v0.1). Use a current Raspberry Pi EEPROM dated June 9, 2025 or later for HDMI output. |
+| Pi 5 Model B, BCM2712 D0 | Select `5-d0` for the [RPI5-D0v1 firmware prerelease](https://github.com/NumberOneGit/rpi5-uefi/releases/tag/v0.1). Use a current Raspberry Pi EEPROM dated June 9, 2025 or later for HDMI output. A 4 GB D0 board booted a prepared CiorbaOS 1.0 USB on physical hardware. |
 | Other models listed in the app | Native boot checks and model guidance. |
 
 [Official Raspberry Pi USB boot instructions](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-mass-storage-boot) explain EEPROM boot order, OTP requirements and older models. An EFI header check identifies the installer architecture. It cannot verify the installer or installed OS on the selected hardware.
 
-On a Pi 5 running Raspberry Pi OS, run `sudo vclog -m` and look for the loaded `bcm2712d0` overlay to identify D0. The official change notice identifies D0 support starting with the board reported as software model 1.1. Physical validation is pending. [Raspberry Pi board change notice](https://pip.raspberrypi.com/categories/1129-pcn/documents/RP-006041-PC/PCN-Raspberry-Pi-5B-Rev-4.pdf), [Raspberry Pi forum discussion](https://forums.raspberrypi.com/viewtopic.php?t=388666).
+On a Pi 5 running Raspberry Pi OS, run `sudo vclog -m` and look for the loaded `bcm2712d0` overlay to identify D0. The official change notice identifies D0 support starting with the board reported as software model 1.1. Picking `5` on a D0 board makes the bootloader reject the boot partition, because the C1 firmware has no D0 device tree. [Raspberry Pi board change notice](https://pip.raspberrypi.com/categories/1129-pcn/documents/RP-006041-PC/PCN-Raspberry-Pi-5B-Rev-4.pdf), [Raspberry Pi forum discussion](https://forums.raspberrypi.com/viewtopic.php?t=388666).
 
 ## Command line
 
