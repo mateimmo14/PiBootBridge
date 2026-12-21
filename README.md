@@ -19,10 +19,13 @@ The installer must expose `EFI/BOOT/BOOTAA64.EFI` on a FAT partition visible to 
 | --- | --- |
 | Pi 3B and 3B+ | [pftf/RPi3](https://github.com/pftf/RPi3). Upstream recommends Device Tree mode for recent Linux installers. |
 | Pi 4B, 400 and CM4 | [pftf/RPi4](https://github.com/pftf/RPi4). CM4 eMMC and carrier setups may need different companion media. |
-| Pi 5 | Experimental [RPi5 UEFI](https://github.com/worproject/rpi5-uefi). The archived port was tested upstream on early BCM2712C1 boards and newer revisions may lose graphical output. |
+| Pi 5 Model B, BCM2712 C1 | Select `5` for the original [RPi5 UEFI v0.3](https://github.com/worproject/rpi5-uefi/releases/tag/v0.3). |
+| Pi 5 Model B, BCM2712 D0 | Select `5-d0` for the [RPI5-D0v1 firmware prerelease](https://github.com/NumberOneGit/rpi5-uefi/releases/tag/v0.1). Use a current Raspberry Pi EEPROM dated June 9, 2025 or later for HDMI output. |
 | Other models listed in the app | Native boot checks and model guidance. |
 
 [Official Raspberry Pi USB boot instructions](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#usb-mass-storage-boot) explain EEPROM boot order, OTP requirements and older models. An EFI header check identifies the installer architecture. It cannot verify the installer or installed OS on the selected hardware.
+
+On a Pi 5 running Raspberry Pi OS, run `sudo vclog -m` and look for the loaded `bcm2712d0` overlay to identify D0. The official change notice identifies D0 support starting with the board reported as software model 1.1. PiBootBridge has generated companion images for both revisions. Physical validation of the UEFI installer flow is pending on both. [Raspberry Pi board change notice](https://pip.raspberrypi.com/categories/1129-pcn/documents/RP-006041-PC/PCN-Raspberry-Pi-5B-Rev-4.pdf), [Raspberry Pi forum discussion](https://forums.raspberrypi.com/viewtopic.php?t=388666).
 
 ## Command line
 
@@ -31,6 +34,7 @@ The installer must expose `EFI/BOOT/BOOTAA64.EFI` on a FAT partition visible to 
 sudo ./PiBootBridge-darwin-arm64 --model 4b --usb disk4 --check
 sudo ./PiBootBridge-darwin-arm64 --model 4b --usb disk4 --output companion.img
 ./PiBootBridge-darwin-arm64 --model 4b --image installer.iso --check
+./PiBootBridge-darwin-arm64 --model 5-d0 --image installer.iso --output pi5-d0-companion.img
 ```
 
 Choose the download for your **host computer**, then select the Raspberry Pi inside the app. On macOS or Linux, run `chmod +x` on the downloaded binary first. On Windows, run the `.exe` from PowerShell or Command Prompt.

@@ -24,8 +24,10 @@ var (
 		"1d2b94c48461216808e6b6081ea7567653e9818a659f61e97e69a9b526cc0b60", mbr.Fat32LBA}
 	pi4 = &firmware{github + "pftf/RPi4/releases/download/v1.53/RPi4_UEFI_Firmware_v1.53.zip",
 		"ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88", mbr.EFISystem}
-	pi5 = &firmware{github + "worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip",
+	pi5C1 = &firmware{github + "worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip",
 		"2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724", mbr.EFISystem}
+	pi5D0 = &firmware{github + "NumberOneGit/rpi5-uefi/releases/download/v0.1/RPI5_D0.zip",
+		"c4fbbec9cd0d1115c9adab884923061b960de42b4ca6d65ba5f08cb6b46c6fad", mbr.EFISystem}
 )
 
 type model struct {
@@ -34,11 +36,14 @@ type model struct {
 }
 
 const eeprom = "Check that the Pi's EEPROM boot order includes USB. For a companion microSD, enable SD boot and give it priority."
+const pi5Revision = "Match the BCM2712 stepping on your board. In Raspberry Pi OS, run sudo vclog -m and look for the loaded bcm2712d0 overlay."
+const pi5Validation = "PiBootBridge's UEFI installer flow still needs physical Pi 5 validation."
 const otp = "Standalone USB boot requires the Raspberry Pi USB-host OTP setting. Raspberry Pi documents the permanent change."
 const unsupported = "Use a model-specific OS image on the Pi's supported boot media. This model has no standalone USB mass-storage boot mode."
 
 var models = []model{
-	{"5", "Raspberry Pi 5", "BCM2712-RPI-5-B.DTB", eeprom + " The archived UEFI build is experimental and was tested upstream on early BCM2712C1 boards.", pi5},
+	{"5", "Raspberry Pi 5 Model B (C1)", "BCM2712-RPI-5-B.DTB", eeprom + " " + pi5Revision + " " + pi5Validation, pi5C1},
+	{"5-d0", "Raspberry Pi 5 Model B (D0)", "BCM2712-RPI-5-B.DTB", eeprom + " " + pi5Revision + " Use a current EEPROM dated June 9, 2025 or later for HDMI output. " + pi5Validation, pi5D0},
 	{"4b", "Raspberry Pi 4 Model B", "START4.ELF", eeprom, pi4},
 	{"400", "Raspberry Pi 400", "START4.ELF", eeprom, pi4},
 	{"cm4", "Compute Module 4", "START4.ELF", eeprom + " Use a carrier with accessible boot media. On eMMC models, the eMMC replaces the microSD slot.", pi4},
