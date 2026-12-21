@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,11 +24,30 @@ func lockUSB(d drive) (*os.File, func(), error) {
 			return nil, nil, fmt.Errorf("could not unmount the selected USB: %w", err)
 		}
 	}
+	if runtime.GOOS == "linux" {
+		if _, err := command("umount", d.Path); err != nil {
+			// A disk cannot be mounted directly. Its partitions can be mounted
+			// by a desktop automounter or file manager, so unmount each one too.
+			out, listErr := command("lsblk", "--noheadings", "--raw", "--output", "PATH", d.Path)
+			if listErr != nil {
+				return nil, nil, fmt.Errorf("could not inspect or unmount the selected USB partitions: %w", listErr)
+			}
+			for _, device := range strings.Fields(string(out)) {
+				if device == d.Path {
+					continue
+				}
+				if _, err := command("umount", device); err != nil {
+					return nil, nil, fmt.Errorf("could not unmount USB partition %s: %w", device, err)
+				}
+			}
+		}
+	}
 	fd, err := unix.Open(d.Path, unix.O_RDWR|unix.O_EXCL|unix.O_CLOEXEC, 0)
-	if err != nil && runtime.GOOS == "darwin" {
+	if err != nil && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
 		// Darwin's character disk devices reject O_EXCL even after diskutil
 		// successfully unmounted every volume. The explicit unmount above is
-		// the macOS exclusivity step. Flock still serializes PiBootBridge runs.
+		// the explicit unmount above is the device exclusivity step. Flock
+		// still serializes PiBootBridge runs when O_EXCL is unsupported.
 		fd, err = unix.Open(d.Path, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	}
 	if err != nil {
