@@ -24,8 +24,14 @@ func lockUSB(d drive) (*os.File, func(), error) {
 		}
 	}
 	fd, err := unix.Open(d.Path, unix.O_RDWR|unix.O_EXCL|unix.O_CLOEXEC, 0)
+	if err != nil && runtime.GOOS == "darwin" {
+		// Darwin's character disk devices reject O_EXCL even after diskutil
+		// successfully unmounted every volume. The explicit unmount above is
+		// the macOS exclusivity step. Flock still serializes PiBootBridge runs.
+		fd, err = unix.Open(d.Path, unix.O_RDWR|unix.O_CLOEXEC, 0)
+	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not open the selected USB exclusively; unmount its volumes and use administrator privileges: %w", err)
+		return nil, nil, fmt.Errorf("could not open the selected USB; unmount its volumes and use administrator privileges: %w", err)
 	}
 	f := os.NewFile(uintptr(fd), d.Path)
 	release := func() { f.Close() }
