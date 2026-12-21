@@ -33,10 +33,6 @@ In-place preparation requires a valid GPT USB with 512-byte logical sectors, rou
 
 On a Pi 5 running Raspberry Pi OS, run `sudo vclog -m` and look for the loaded `bcm2712d0` overlay to identify D0. The official change notice identifies D0 support starting with the board reported as software model 1.1. Picking `5` on a D0 board makes the bootloader reject the boot partition, because the C1 firmware has no D0 device tree. [Raspberry Pi board change notice](https://pip.raspberrypi.com/categories/1129-pcn/documents/RP-006041-PC/PCN-Raspberry-Pi-5B-Rev-4.pdf), [Raspberry Pi forum discussion](https://forums.raspberrypi.com/viewtopic.php?t=388666).
 
-### Pi 5 fan speed
-
-With `5-d0`, PiBootBridge asks for a constant fan speed before it writes, or takes it from `--fan` (a percentage from 0 to 100, or `auto`). Press Enter to keep the normal temperature-based fan curve. A constant speed adds `dtparam=cooling_fan=on` and the four `fan_temp…` levels, all set to the same speed, at the end of `config.txt`. Raspberry Pi's `dtmerge` applies them to the D0 device tree as `cooling-levels = <0 153 153 153 153>` for 60%. The boot firmware doesn't run the fan itself. It spins it briefly to detect it, then the OS kernel's fan driver takes over. So the setting only works once the OS runs with UEFI's **System Table Mode** set to Device Tree, under a kernel that has the Raspberry Pi fan and RP1 PWM drivers, such as Raspberry Pi OS or Ubuntu's `linux-raspi`. The UEFI firmware lists RP1 PWM as not working, and generic distribution kernels, including CiorbaOS 1.0's 6.8 kernel, don't drive the Pi 5 fan. The C1 profile's March 2024 device tree has no `fan_temp…` settings, so `--fan` is refused with `5`. To change the speed later, rewrite the USB, or run firmware-only mode with a fresh EFI partition, because existing files are never replaced. This hasn't been tested on a physical board yet.
-
 ## Command line
 
 ```sh
@@ -44,7 +40,6 @@ With `5-d0`, PiBootBridge asks for a constant fan speed before it writes, or tak
 sudo ./PiBootBridge-darwin-arm64 --model 4b --usb disk4 --check
 sudo ./PiBootBridge-darwin-arm64 --model 4b --usb disk4
 sudo ./PiBootBridge-linux-arm64 --model 5-d0 --disk /dev/mmcblk0 --firmware-only
-sudo ./PiBootBridge-linux-arm64 --model 5-d0 --disk /dev/sda --fan 60
 ./PiBootBridge-darwin-arm64 --model 4b --image installer.iso --check
 ```
 

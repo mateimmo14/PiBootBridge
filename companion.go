@@ -116,12 +116,10 @@ func populate(d *disk.Disk, firmware firmware, media media, files []*zip.File, s
 	if err != nil {
 		return err
 	}
-	return populateBootFiles(fs, media, files, sameDisk, firmware.config)
+	return populateBootFiles(fs, media, files, sameDisk)
 }
 
-// populateBootFiles writes the firmware archive, with extra appended to its
-// config.txt, then the menu and its PIBRIDGE.DAT.
-func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File, sameDisk bool, extra string) error {
+func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File, sameDisk bool) error {
 	for _, entry := range files {
 		name := path.Clean(entry.Name)
 		if name == "." || !filepath.IsLocal(name) || strings.Contains(name, "\\") {
@@ -140,16 +138,7 @@ func populateBootFiles(fs filesystem.FileSystem, media media, files []*zip.File,
 		if err != nil {
 			return err
 		}
-		var source io.Reader = f
-		if name == "config.txt" && extra != "" {
-			data, readErr := io.ReadAll(io.LimitReader(f, 16<<20))
-			if readErr != nil {
-				f.Close()
-				return readErr
-			}
-			source = bytes.NewReader(appendConfig(data, extra))
-		}
-		err = writeFile(fs, name, source)
+		err = writeFile(fs, name, f)
 		f.Close()
 		if err != nil {
 			return err

@@ -12,9 +12,7 @@ import (
 	"github.com/diskfs/go-diskfs"
 )
 
-// prepareUSB builds and publishes the PiBootBridge volume. extra is appended
-// to the firmware's config.txt.
-func prepareUSB(target drive, selection model, original media, planned usbLayout, extra string) error {
+func prepareUSB(target drive, selection model, original media, planned usbLayout) error {
 	archive, err := fetchFirmware(*selection.firmware)
 	if err != nil {
 		return err
@@ -29,9 +27,7 @@ func prepareUSB(target drive, selection model, original media, planned usbLayout
 	if err != nil {
 		return err
 	}
-	fw := *selection.firmware
-	fw.config = extra
-	buildErr := populate(temp, fw, original, archive.File, true)
+	buildErr := populate(temp, *selection.firmware, original, archive.File, true)
 	closeErr := temp.Close()
 	if buildErr != nil {
 		return buildErr
