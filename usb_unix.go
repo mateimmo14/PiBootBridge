@@ -3,13 +3,19 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+type linuxBlockDevice struct {
+	Path, Type  string
+	Mountpoints []string
+	Children    []linuxBlockDevice
+}
 
 func lockUSB(d drive) (*os.File, func(), error) {
 	before, err := os.Stat(d.Path)
@@ -25,20 +31,30 @@ func lockUSB(d drive) (*os.File, func(), error) {
 		}
 	}
 	if runtime.GOOS == "linux" {
-		if _, err := command("umount", d.Path); err != nil {
-			// A disk cannot be mounted directly. Its partitions can be mounted
-			// by a desktop automounter or file manager, so unmount each one too.
-			out, listErr := command("lsblk", "--noheadings", "--raw", "--output", "PATH", d.Path)
-			if listErr != nil {
-				return nil, nil, fmt.Errorf("could not inspect or unmount the selected USB partitions: %w", listErr)
+		out, err := command("lsblk", "--json", "--paths", "--output", "PATH,TYPE,MOUNTPOINTS", d.Path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("could not inspect the selected USB's mounted partitions: %w", err)
+		}
+		var report struct {
+			Devices []linuxBlockDevice `json:"blockdevices"`
+		}
+		if err := json.Unmarshal(out, &report); err != nil {
+			return nil, nil, err
+		}
+		if len(report.Devices) != 1 || report.Devices[0].Path != d.Path || report.Devices[0].Type != "disk" {
+			return nil, nil, fmt.Errorf("the selected USB changed while its partitions were being inspected")
+		}
+		var partitions []string
+		collectMountedPartitions(report.Devices[0].Children, &partitions)
+		for _, device := range partitions {
+			var unmountErr error
+			if _, err := command("udisksctl", "unmount", "--block-device", device); err == nil {
+				continue
+			} else {
+				unmountErr = err
 			}
-			for _, device := range strings.Fields(string(out)) {
-				if device == d.Path {
-					continue
-				}
-				if _, err := command("umount", device); err != nil {
-					return nil, nil, fmt.Errorf("could not unmount USB partition %s: %w", device, err)
-				}
+			if _, err := command("umount", device); err != nil {
+				return nil, nil, fmt.Errorf("could not unmount USB partition %s. Close any file-manager windows using it and retry: udisksctl: %v; umount: %w", device, unmountErr, err)
 			}
 		}
 	}
@@ -46,8 +62,8 @@ func lockUSB(d drive) (*os.File, func(), error) {
 	if err != nil && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
 		// Darwin's character disk devices reject O_EXCL even after diskutil
 		// successfully unmounted every volume. The explicit unmount above is
-		// the explicit unmount above is the device exclusivity step. Flock
-		// still serializes PiBootBridge runs when O_EXCL is unsupported.
+		// explicit unmount above is the device exclusivity step. Flock still
+		// serializes PiBootBridge runs when O_EXCL is unsupported.
 		fd, err = unix.Open(d.Path, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	}
 	if err != nil {
@@ -65,4 +81,13 @@ func lockUSB(d drive) (*os.File, func(), error) {
 		return nil, nil, fmt.Errorf("could not lock the selected USB: %w", err)
 	}
 	return f, release, nil
+}
+
+func collectMountedPartitions(children []linuxBlockDevice, partitions *[]string) {
+	for _, child := range children {
+		if child.Type == "part" && len(child.Mountpoints) != 0 {
+			*partitions = append(*partitions, child.Path)
+		}
+		collectMountedPartitions(child.Children, partitions)
+	}
 }
