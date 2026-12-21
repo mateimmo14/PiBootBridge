@@ -1,0 +1,63 @@
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rolling-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build ARM64 UEFI menu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+          firmware/build.sh
+      - name: Test
+        run: |
+          go test ./...
+          go vet ./...
+      - name: Build host executables
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir dist
+          for target in darwin/amd64 darwin/arm64 linux/386 linux/amd64 linux/arm64 linux/arm linux/riscv64 windows/386 windows/amd64 windows/arm64; do
+            export GOOS=${target%/*} GOARCH=${target#*/} GOARM=6
+            suffix=$GOARCH
+            if [[ "$GOARCH" == arm ]]; then suffix=armv6; fi
+            if [[ "$GOOS" == windows ]]; then suffix="$suffix.exe"; fi
+            go build -trimpath -ldflags "-s -w -X main.version=$GITHUB_SHA" -o "dist/PiBootBridge-$GOOS-$suffix" .
+          done
+      - name: Replace downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit has its own build."
+            exit 0
+          fi
+          if gh release view download --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload download dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/download" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh release create download dist/* --target "$GITHUB_SHA" --title Download --notes "" --latest --repo "$GITHUB_REPOSITORY"
+          fi

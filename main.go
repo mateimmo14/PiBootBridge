@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/diskfs/go-diskfs/partition/mbr"
+)
+
+type firmware struct {
+	url, sha256 string
+	partition   mbr.Type
+}
+
+const github = "https://github.com/"
+
+var (
+	pi3 = &firmware{github + "pftf/RPi3/releases/download/v1.53.1/RPi3_UEFI_Firmware_v1.53.1.zip",
+		"1d2b94c48461216808e6b6081ea7567653e9818a659f61e97e69a9b526cc0b60", mbr.Fat32LBA}
+	pi4 = &firmware{github + "pftf/RPi4/releases/download/v1.53/RPi4_UEFI_Firmware_v1.53.zip",
+		"ca9973e2a7a546b3df871cfb7382e656829114b6dfa424f40dc67cc90a217d88", mbr.EFISystem}
+	pi5 = &firmware{github + "worproject/rpi5-uefi/releases/download/v0.3/RPi5_UEFI_Release_v0.3.zip",
+		"2337df318845448ebcc8a6a587d15dccec44b54c665ece21250d2f6170732724", mbr.EFISystem}
+)
+
+type model struct {
+	id, name, nativeFile, advice string
+	firmware                     *firmware
+}
+
+const eeprom = "Check that the Pi's EEPROM boot order includes USB. For a companion microSD, enable SD boot and give it priority."
+const otp = "Standalone USB boot requires the Raspberry Pi USB-host OTP setting. Raspberry Pi documents the permanent change."
+const unsupported = "Use a model-specific OS image on the Pi's supported boot media. This model has no standalone USB mass-storage boot mode."
+
+var models = []model{
+	{"5", "Raspberry Pi 5", "BCM2712-RPI-5-B.DTB", eeprom + " The archived UEFI build is experimental and was tested upstream on early BCM2712C1 boards.", pi5},
+	{"4b", "Raspberry Pi 4 Model B", "START4.ELF", eeprom, pi4},
+	{"400", "Raspberry Pi 400", "START4.ELF", eeprom, pi4},
+	{"cm4", "Compute Module 4", "START4.ELF", eeprom + " Use a carrier with accessible boot media. On eMMC models, the eMMC replaces the microSD slot.", pi4},
+	{"3bplus", "Raspberry Pi 3 Model B+", "START.ELF", "USB mass-storage boot is enabled out of the box.", pi3},
+	{"3b", "Raspberry Pi 3 Model B", "START.ELF", otp + " A companion microSD can load UEFI without changing OTP.", pi3},
+	{"3aplus", "Raspberry Pi 3 Model A+", "START.ELF", otp + " On the 3A+ this permanently disables USB device mode.", nil},
+	{"zero2w", "Raspberry Pi Zero 2 W", "START.ELF", "USB boot is enabled out of the box. Use a powered OTG data adapter if needed.", nil},
+	{"2bv12", "Raspberry Pi 2 Model B v1.2 or v1.3", "START.ELF", otp, nil},
+	{"older", "Raspberry Pi 1, Pi 2 v1.1, original Zero or Zero W", "START.ELF", unsupported, nil},
+	{"500", "Raspberry Pi 500 or 500+", "BCM2712-RPI-500.DTB", eeprom + " Use a board-specific image.", nil},
+	{"cm5", "Compute Module 5", "BCM2712-RPI-CM5-CM5IO.DTB", eeprom + " Use a board-specific image.", nil},
+	{"cm3", "Compute Module 3 or 3+", "START.ELF", otp + " Check the carrier's available boot media.", nil},
+}
+
+var version = "dev"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "PiBootBridge:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, input io.Reader, out io.Writer) error {
+	flags := flag.NewFlagSet("pibootbridge", flag.ContinueOnError)
+	flags.SetOutput(out)
+	id := flags.String("model", "", "Raspberry Pi model ID")
+	device := flags.String("usb", "", "USB disk ID from --list")
+	image := flags.String("image", "", "inspect a regular disk image file instead of a USB")
+	output := flags.String("output", "", "create a boot companion .img at this new path")
+	check := flags.Bool("check", false, "inspect media without generating a companion")
+	list := flags.Bool("list", false, "list models and connected USB disks")
+	showVersion := flags.Bool("version", false, "print the build version")
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	if *showVersion {
+		fmt.Fprintln(out, version)
+		return nil
+	}
+	if flags.NArg() != 0 || (*device != "" && *image != "") || (*check && *output != "") {
+		return fmt.Errorf("invalid arguments; see --help")
+	}
+
+	in := bufio.NewReader(input)
+	var selection model
+	if *list || *id == "" {
+		fmt.Fprintln(out, "Raspberry Pi models")
+		for i, m := range models {
+			fmt.Fprintf(out, "  %2d. %s (%s)\n", i+1, m.name, m.id)
+		}
+	}
+	if !*list {
+		var err error
+		selection, err = selectModel(*id, in, out)
+		if err != nil {
+			return err
+		}
+	}
+
+	var path string
+	var geometry extent
+	if *image != "" && !*list {
+		path = *image
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("--image requires a regular file")
+		}
+		geometry = extent{512, info.Size()}
+	} else {
+		usb, err := drives()
+		if err != nil {
+			return err
+		}
+		if *list || *device == "" {
+			fmt.Fprintln(out, "\nUSB disks")
+			for i, d := range usb {
+				fmt.Fprintf(out, "  %2d. %s\n", i+1, d)
+			}
+			if len(usb) == 0 {
+				fmt.Fprintln(out, "  No external USB disks found.")
+			}
+		}
+		if *list {
+			return nil
+		}
+		if len(usb) == 0 {
+			return fmt.Errorf("connect the flashed USB and run PiBootBridge again")
+		}
+		if *device == "" {
+			i, err := choice(in, out, "USB disk number", len(usb))
+			if err != nil {
+				return err
+			}
+			*device = usb[i].ID
+		}
+		for _, d := range usb {
+			if d.ID == *device {
+				path, geometry = d.Path, extent{d.Sector, d.Size}
+				fmt.Fprintln(out, d)
+				break
+			}
+		}
+		if path == "" {
+			return fmt.Errorf("USB disk %q was not found", *device)
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open %s (raw USB access may require administrator privileges): %w", path, err)
+	}
+	result, err := inspect(f, geometry.size, geometry.off, selection)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "\n"+selection.name)
+	fmt.Fprintln(out, selection.advice)
+	if result.native {
+		fmt.Fprintln(out, "Found Raspberry Pi boot files. Check that the OS image lists this exact model.")
+	}
+	if result.loader == "" {
+		if result.pc {
+			fmt.Fprintln(out, "Found an x86 EFI loader. Use a release with a Raspberry Pi build or an ARM64 UEFI installer.")
+		} else if result.iso {
+			fmt.Fprintln(out, "Found an ISO without an ARM64 loader on a USB-visible FAT partition.")
+		} else if !result.native {
+			fmt.Fprintln(out, "No usable ARM64 removable-media loader or matching Pi boot files were detected.")
+		}
+	} else {
+		fmt.Fprintln(out, "Found an AArch64 UEFI boot application. The OS still needs support for this board.")
+		if selection.firmware == nil {
+			fmt.Fprintln(out, "PiBootBridge has no companion firmware profile for this model.")
+		}
+	}
+	if result.loader == "" || selection.firmware == nil || *check {
+		if *output != "" {
+			return fmt.Errorf("cannot build a UEFI companion for this media and model")
+		}
+		return nil
+	}
+
+	if *output == "" {
+		fmt.Fprint(out, "Create a firmware companion image? [y/N] ")
+		answer, _ := in.ReadString('\n')
+		if answer = strings.ToLower(strings.TrimSpace(answer)); answer != "y" && answer != "yes" {
+			return nil
+		}
+		*output = "PiBootBridge-" + selection.id + ".img"
+	}
+	fmt.Fprintln(out, "Downloading the verified firmware and building the companion image…")
+	if err := createCompanion(*output, *selection.firmware, result); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Created %s.\nFlash it to a spare microSD or bootable drive, then boot the Pi with that media and the original installer USB connected. In UEFI, select the PIBRIDGE volume if the boot menu does not appear.\n", *output)
+	return nil
+}
+
+func selectModel(id string, in *bufio.Reader, out io.Writer) (model, error) {
+	if id == "" {
+		i, err := choice(in, out, "Model number", len(models))
+		if err != nil {
+			return model{}, err
+		}
+		return models[i], nil
+	}
+	for _, m := range models {
+		if m.id == id {
+			return m, nil
+		}
+	}
+	return model{}, fmt.Errorf("unknown model %q; run --list", id)
+}
+
+func choice(in *bufio.Reader, out io.Writer, prompt string, count int) (int, error) {
+	for {
+		fmt.Fprint(out, prompt+" or q to quit: ")
+		line, err := in.ReadString('\n')
+		if err != nil && len(line) == 0 {
+			return 0, fmt.Errorf("selection ended")
+		}
+		if strings.EqualFold(strings.TrimSpace(line), "q") {
+			return 0, fmt.Errorf("selection canceled")
+		}
+		i, err := strconv.Atoi(strings.TrimSpace(line))
+		if err == nil && i >= 1 && i <= count {
+			return i - 1, nil
+		}
+		fmt.Fprintf(out, "Enter a number from 1 to %d.\n", count)
+	}
+}

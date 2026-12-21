@@ -1,0 +1,5 @@
+/pibootbridge
+/pibootbridge.exe
+/dist/
+*.img
+/firmware/menu.efi
